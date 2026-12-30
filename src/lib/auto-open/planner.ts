@@ -45,18 +45,28 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Garde seulement les entrées de booster (celles qui ont des taux de tirage). */
+/**
+ * Lit la liste réelle des boosters (`/api/packs`) : tableau, ou enveloppe `packs` ou `items`.
+ * Aucun filtre sur les taux de tirage : un booster sans barème publié reste choisissable.
+ * Seules les entrées sans identifiant sont écartées.
+ */
 export function normalizePacks(data: unknown): PackInfo[] {
   const source = record(data);
-  const list = Array.isArray(data) ? data : Array.isArray(source.packs) ? source.packs : [];
+  const list = Array.isArray(data)
+    ? data
+    : Array.isArray(source.packs)
+      ? source.packs
+      : Array.isArray(source.items)
+        ? source.items
+        : [];
   const packs: PackInfo[] = [];
   for (const entry of list) {
     const pack = record(entry);
-    if (!pack.rates || pack.id === undefined || pack.id === null) continue;
+    if (pack.id === undefined || pack.id === null || pack.id === '') continue;
     packs.push({
       id: String(pack.id),
-      name: String(pack.name ?? pack.id),
-      chakraPrice: nonNegative(pack.chakraPrice),
+      name: String(pack.name ?? pack.sub ?? pack.id),
+      chakraPrice: nonNegative(pack.chakraPrice ?? pack.price),
       usesFreePacks: pack.usesFreePacks === true,
       grantOnly: pack.grantOnly === true,
     });

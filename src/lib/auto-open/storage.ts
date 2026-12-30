@@ -13,7 +13,7 @@ export const autoOpenLogItem = storage.defineItem<{ t: number; m: string }[]>('l
   fallback: [],
 });
 
-/** Catalogue public des boosters, gardé pour que le popup liste les noms sans onglet Kyara. */
+/** Liste réelle des boosters (dernière lecture de `/api/packs`), gardée pour l'onglet Réglages. */
 export const packCatalogItem = storage.defineItem<PackInfo[]>('local:packCatalog', {
   fallback: [],
 });

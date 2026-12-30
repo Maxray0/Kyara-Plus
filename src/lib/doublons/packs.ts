@@ -79,7 +79,9 @@ export function normalizePacks(raw: unknown): PackInfo[] {
     ? (raw as unknown[])
     : Array.isArray(source.items)
       ? (source.items as unknown[])
-      : [];
+      : Array.isArray(source.packs)
+        ? (source.packs as unknown[])
+        : [];
   const packs: PackInfo[] = [];
   for (const row of rows) {
     const pack = record(row);

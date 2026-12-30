@@ -56,6 +56,7 @@ function idleWait(settings: Settings): number {
 }
 const IDLE_MAX_MS = 5 * 60_000;
 const SYNC_MAX_AGE_MS = 45_000;
+const CATALOG_MAX_AGE_MS = 10 * 60_000;
 const ERROR_WAIT_MS = 60_000;
 const MAX_RATE_PAUSE_MS = 10 * 60_000;
 
@@ -76,6 +77,7 @@ export async function runAutoOpen(deps: AutoOpenDeps, signal: AbortSignal): Prom
   let user: Record<string, unknown> = {};
   let packState: PackState = { grants: {}, limitsLeft: {} };
   let catalog: PackInfo[] = [];
+  let catalogAt = Number.NEGATIVE_INFINITY;
   let lastSync = Number.NEGATIVE_INFINITY;
   let rateHits = 0;
   let idleStep = 0;
@@ -96,25 +98,32 @@ export async function runAutoOpen(deps: AutoOpenDeps, signal: AbortSignal): Prom
     }
   }
 
-  async function sync(withCatalog: boolean): Promise<void> {
+  async function sync(): Promise<void> {
     const me = await tolerate(() => deps.api.request<unknown>('/api/me', { timeoutMs: 15_000 }));
     if (me) user = mergeUser(user, me);
     const state = await tolerate(() => deps.api.request<unknown>('/api/me/packs'));
     if (state) packState = normalizePackState(state);
-    if (withCatalog || !catalog.length) {
+    // Liste réelle des boosters relue régulièrement : un booster ajouté par le site
+    // devient choisissable sans recharger la page. Un échec ou une réponse vide garde
+    // le catalogue déjà connu.
+    if (!catalog.length || deps.now() - catalogAt > CATALOG_MAX_AGE_MS) {
+      catalogAt = deps.now();
       const packs = await tolerate(() =>
         deps.api.request<unknown>('/api/packs', { timeoutMs: 25_000 }),
       );
       if (packs) {
-        catalog = normalizePacks(packs);
-        deps.onCatalog?.(catalog);
+        const next = normalizePacks(packs);
+        if (next.length || !catalog.length) {
+          catalog = next;
+          deps.onCatalog?.(catalog);
+        }
       }
     }
     lastSync = deps.now();
   }
 
   async function step(settings: Settings): Promise<void> {
-    if (deps.now() - lastSync > SYNC_MAX_AGE_MS) await sync(false);
+    if (deps.now() - lastSync > SYNC_MAX_AGE_MS) await sync();
     if (!alive()) return;
     const idle = idleWait(settings);
 

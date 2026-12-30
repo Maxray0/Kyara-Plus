@@ -75,6 +75,7 @@ import {
 } from '../auto-open/history';
 import { getWriteLog, writeLogSummary, type WriteLogEntry, type WriteLogSummary } from '../write-log';
 import { autoOpenLogItem, autoOpenStatusItem, packCatalogItem } from '../auto-open/storage';
+import { normalizePacks as normalizeAutoOpenPacks } from '../auto-open/planner';
 import type { AutoOpenStatus } from '../auto-open/runner';
 import {
   loadUpdateCheck,
@@ -709,12 +710,25 @@ export interface PanelSettingsData {
  * Réglages des automatisations, repris du popup de la barre d'outils : tout vient du
  * stockage local (options, budget, journaux), sans requête à Kyara.
  */
-export async function loadSettingsPanel(): Promise<PanelSettingsData> {
-  const [settings, circuit, packs, budgetRaw, budgetStats, openStatus, openLog, sellStatus, sellLog] =
+export async function loadSettingsPanel(api: PanelApi): Promise<PanelSettingsData> {
+  // Liste réelle des boosters relue à l'ouverture de la vue : un booster ajouté par le site
+  // apparaît aussitôt. En cas d'échec ou de réponse vide, le cache reste affiché.
+  let packs = await packCatalogItem.getValue();
+  try {
+    const fresh = normalizeAutoOpenPacks(
+      await api.request<unknown>('/api/packs', { timeoutMs: 25_000 }),
+    );
+    if (fresh.length) {
+      packs = fresh;
+      await packCatalogItem.setValue(fresh);
+    }
+  } catch {
+    // Sans réponse, le catalogue en cache reste affiché.
+  }
+  const [settings, circuit, budgetRaw, budgetStats, openStatus, openLog, sellStatus, sellLog] =
     await Promise.all([
       getSettings(),
       readCircuit(),
-      packCatalogItem.getValue(),
       budgetSettingsItem.getValue(),
       budgetStatsItem.getValue(),
       autoOpenStatusItem.getValue(),

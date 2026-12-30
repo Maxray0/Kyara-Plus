@@ -170,8 +170,6 @@ import {
   type PackHistoryCard,
   type PackHistoryEntry,
 } from '../auto-open/history';
-import { normalizePacks as normalizeAutoOpenPacks } from '../auto-open/planner';
-import { packCatalogItem } from '../auto-open/storage';
 import { updateLabel } from '../update-check';
 import { budgetSettingsItem, normalizeBudget, type BudgetSettings } from '../automation/budget';
 import { setSetting } from '../settings';
@@ -6476,7 +6474,7 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
       h(
         'p',
         { class: 'kui-note' },
-        'Aucun booster en cache : ouvre la page des boosters puis clique sur Actualiser.',
+        'Aucun booster lu pour le moment : vérifie la connexion à Kyara puis clique sur Actualiser.',
       ),
     );
   } else {
@@ -6557,19 +6555,9 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
         )
       : h('p', { class: 'kui-note' }, 'Aucun passage enregistré.');
 
+  // La vue relit elle-même la liste réelle des boosters (/api/packs) et les réglages locaux.
   const refresh = trustedButton('Actualiser', () => {
-    context.setStatus('Relecture des réglages et des boosters…');
-    void (async () => {
-      try {
-        // Même relecture que l'ancien popup : le catalogue vient de Kyara, puis
-        // la vue relit les réglages locaux.
-        const raw = await context.api.request<unknown>('/api/packs', { timeoutMs: 25_000 });
-        await packCatalogItem.setValue(normalizeAutoOpenPacks(raw));
-      } catch {
-        // Sans réponse, le catalogue en cache reste affiché.
-      }
-      await context.reload?.();
-    })();
+    void context.reload?.();
   });
 
   return h(
@@ -6848,7 +6836,7 @@ export function createPanelViews({ api }: PanelViewOptions): PanelView[] {
       title: 'Automatisations et options',
       lead: 'Ouverture des boosters, anti-AFK, vente automatique et budget partagé, réglés ici sans quitter Kyara.',
       api,
-      load: () => loadSettingsPanel(),
+      load: () => loadSettingsPanel(api),
       render: settingsContent,
     }),
   ];
