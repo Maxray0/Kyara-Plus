@@ -7,7 +7,7 @@ const LABEL_RE =
   /^(oui|yes|okay|ok|je\s+suis\s+(toujours\s+)?l[àa]|toujours\s+l[àa]|pr[ée]sent(e)?|me\s+voil[àa]|i\s*'?\s*m\s+here)(?![a-zà-ÿ])/i;
 
 const CONTAINER_SELECTOR =
-  '[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i], [class*="overlay" i], [class*="popup" i], [class*="gate" i]';
+  'dialog, [role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i], [class*="overlay" i], [class*="popup" i], [class*="gate" i], [class*="veil" i], [id*="idle" i]';
 const BUTTON_SELECTOR = 'button, [role="button"], input[type="button"], input[type="submit"]';
 
 export const AFK_MIN_DELAY_MS = 2_000;
@@ -15,6 +15,7 @@ export const AFK_MAX_DELAY_MS = 60_000;
 const RETRY_AFTER_MS = 2 * 60_000;
 const SCAN_THROTTLE_MS = 1_000;
 const SCAN_INTERVAL_MS = 3_000;
+const RETRY_DELAYS_MS = [1_200, 2_500, 2_500] as const;
 
 export type Visibility = (element: Element) => boolean;
 
@@ -103,6 +104,22 @@ export function afkDelayMs(random: () => number): number {
   return Math.round(AFK_MIN_DELAY_MS + random() * (AFK_MAX_DELAY_MS - AFK_MIN_DELAY_MS));
 }
 
+/** Événements souris complets puis clic : le site voit une activité réelle et le bouton réagit. */
+function pressElement(element: Element): void {
+  const view = element.ownerDocument.defaultView;
+  if (view) {
+    const init = { bubbles: true, cancelable: true, view, button: 0 };
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      try {
+        element.dispatchEvent(new view.MouseEvent(type, init));
+      } catch {
+        // Un événement refusé ne doit pas empêcher le clic.
+      }
+    }
+  }
+  (element as HTMLElement).click();
+}
+
 export function createAntiAfk(options: AntiAfkOptions) {
   const doc = options.document;
   const isVisible = options.isVisible ?? defaultIsVisible;
@@ -115,6 +132,17 @@ export function createAntiAfk(options: AntiAfkOptions) {
   let observer: MutationObserver | null = null;
   let lastScan = 0;
   let handled: { element: Element; at: number } | null = null;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  function later(task: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (running) task();
+    }, ms);
+    timers.add(timer);
+  }
+
+  const view = doc.defaultView;
 
   function scan(): void {
     if (!running || pendingTimer) return;
@@ -138,47 +166,74 @@ export function createAntiAfk(options: AntiAfkOptions) {
   function respond(detected: Element): void {
     pendingTimer = null;
     if (!running) return;
-    const element = findAfkButton(doc, isVisible) ?? (detected.isConnected ? detected : null);
-    if (!element) {
-      emit('Anti-AFK : la boîte a disparu avant la réponse');
-      return;
-    }
-    const label = labelOf(element).slice(0, 24) || 'Je suis là';
-    (element as HTMLElement).click();
-    emit(`Anti-AFK : « ${label} » cliqué`);
+    let attempt = 0;
 
-    // Le site peut ignorer un clic : une seule seconde tentative si la boîte est toujours là.
-    setTimeout(() => {
-      if (!running || !findAfkContainer(doc, isVisible)) return;
-      const again = findAfkButton(doc, isVisible);
-      if (!again) return;
-      const view = doc.defaultView;
-      if (view) {
-        const init = { bubbles: true, cancelable: true, view, button: 0 };
-        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
-          again.dispatchEvent(new view.MouseEvent(type, init));
-        }
+    const tryClick = (): void => {
+      const element =
+        findAfkButton(doc, isVisible) ?? (attempt === 0 && detected.isConnected ? detected : null);
+      if (!element) {
+        if (attempt === 0) emit('Anti-AFK : la boîte a disparu avant la réponse');
+        handled = null;
+        return;
       }
-      (again as HTMLElement).click();
-      emit('Anti-AFK : toujours affiché, seconde tentative');
-    }, 1_500);
+      const label = labelOf(element).slice(0, 24) || 'Je suis là';
+      pressElement(element);
+      emit(
+        attempt === 0
+          ? `Anti-AFK : « ${label} » cliqué`
+          : 'Anti-AFK : toujours affiché, nouvelle tentative',
+      );
+      attempt += 1;
+      if (attempt > RETRY_DELAYS_MS.length) {
+        handled = null;
+        later(() => {
+          lastScan = 0;
+          scan();
+        }, 4_000);
+        return;
+      }
+      const retryDelay = RETRY_DELAYS_MS[attempt - 1] ?? 2_500;
+      later(() => {
+        if (!findAfkButton(doc, isVisible)) {
+          handled = null;
+          lastScan = 0;
+          scan();
+          return;
+        }
+        tryClick();
+      }, retryDelay);
+    };
 
-    setTimeout(() => {
-      handled = null;
-      scan();
+    tryClick();
+    later(() => {
+      if (!handled) return;
+      if (!findAfkButton(doc, isVisible)) {
+        handled = null;
+        lastScan = 0;
+        scan();
+      }
     }, 4_000);
   }
+
+  const onVisible = (): void => {
+    if (doc.visibilityState === 'visible') {
+      lastScan = 0;
+      scan();
+    }
+  };
 
   return {
     start(): void {
       if (running) return;
       running = true;
-      const view = doc.defaultView;
       if (view?.MutationObserver) {
         observer = new view.MutationObserver(() => scan());
         observer.observe(doc.documentElement, { childList: true, subtree: true });
       }
       scanTimer = setInterval(scan, SCAN_INTERVAL_MS);
+      doc.addEventListener('visibilitychange', onVisible);
+      view?.addEventListener('focus', onVisible);
+      view?.addEventListener('pageshow', onVisible);
       scan();
     },
     stop(): void {
@@ -187,6 +242,11 @@ export function createAntiAfk(options: AntiAfkOptions) {
       observer = null;
       if (scanTimer) clearInterval(scanTimer);
       if (pendingTimer) clearTimeout(pendingTimer);
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      doc.removeEventListener('visibilitychange', onVisible);
+      view?.removeEventListener('focus', onVisible);
+      view?.removeEventListener('pageshow', onVisible);
       scanTimer = null;
       pendingTimer = null;
       handled = null;

@@ -1,11 +1,14 @@
 import { storage } from 'wxt/utils/storage';
 
+/** Identifiant réel du booster Shōnen Mix sur Kyara (`/api/packs`). */
+export const DEFAULT_AUTO_OPEN_PACK_ID = 'all';
+
 export interface Settings {
   /** Ouverture automatique de boosters. Désactivée par défaut. */
   autoOpen: boolean;
   /** Réponse automatique à la boîte « Tu es toujours là ? ». Désactivée par défaut. */
   antiAfk: boolean;
-  /** Identifiants des boosters à ouvrir automatiquement. Aucun par défaut. */
+  /** Identifiants des boosters à ouvrir automatiquement. Shōnen Mix par défaut. */
   autoOpenPackIds: string[];
   /** Autorise Auto-Open à dépenser du chakra. Interdit par défaut : seuls dons et boosters offerts. */
   autoOpenAllowChakra: boolean;
@@ -22,7 +25,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Readonly<Settings> = {
   autoOpen: false,
   antiAfk: false,
-  autoOpenPackIds: [],
+  autoOpenPackIds: [DEFAULT_AUTO_OPEN_PACK_ID],
   autoOpenAllowChakra: false,
   autoSell: false,
   orderQueueAuto: false,
@@ -32,25 +35,39 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
 
 function idleSeconds(value: unknown): number {
   const seconds = typeof value === 'string' ? Number(value) : value;
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return DEFAULT_SETTINGS.autoOpenIdleSec;
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds))
+    return DEFAULT_SETTINGS.autoOpenIdleSec;
   return Math.min(300, Math.max(5, Math.round(seconds)));
+}
+
+function packIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [...DEFAULT_SETTINGS.autoOpenPackIds];
+  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id !== ''))];
 }
 
 export const settingsItem = storage.defineItem<Settings>('local:settings', {
   fallback: { ...DEFAULT_SETTINGS },
-  version: 1,
+  version: 2,
+  migrations: {
+    // Sélectionne Shōnen Mix par défaut pour les profils qui n'avaient aucun booster coché.
+    2: (value) => {
+      if (!value || typeof value !== 'object') return value;
+      const previous = value as Partial<Settings>;
+      const ids = Array.isArray(previous.autoOpenPackIds)
+        ? previous.autoOpenPackIds.filter((id) => typeof id === 'string' && id !== '')
+        : [];
+      return { ...previous, autoOpenPackIds: ids.length ? ids : [DEFAULT_AUTO_OPEN_PACK_ID] };
+    },
+  },
 });
 
 /** Une option n'est active que si la valeur stockée est exactement `true`. */
 export function normalizeSettings(raw: unknown): Settings {
   const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const ids = Array.isArray(source.autoOpenPackIds)
-    ? source.autoOpenPackIds.filter((id): id is string => typeof id === 'string' && id !== '')
-    : [];
   return {
     autoOpen: source.autoOpen === true,
     antiAfk: source.antiAfk === true,
-    autoOpenPackIds: [...new Set(ids)],
+    autoOpenPackIds: packIds(source.autoOpenPackIds),
     autoOpenAllowChakra: source.autoOpenAllowChakra === true,
     autoSell: source.autoSell === true,
     orderQueueAuto: source.orderQueueAuto === true,
@@ -63,11 +80,27 @@ export async function getSettings(): Promise<Settings> {
   return normalizeSettings(await settingsItem.getValue());
 }
 
-export async function setSetting<K extends keyof Settings>(
+let settingsQueue: Promise<unknown> = Promise.resolve();
+
+/** Sérialise les écritures pour que deux interrupteurs cliqués coup sur coup ne s'écrasent pas. */
+function queueSettings<T>(task: () => Promise<T>): Promise<T> {
+  const run = settingsQueue.catch(() => undefined).then(task);
+  settingsQueue = run.catch(() => undefined);
+  return run;
+}
+
+export function setSetting<K extends keyof Settings>(
   key: K,
   value: Settings[K],
 ): Promise<Settings> {
-  const next = { ...(await getSettings()), [key]: value };
-  await settingsItem.setValue(next);
-  return next;
+  return updateSettings({ [key]: value } as Pick<Settings, K>);
+}
+
+/** Écrit plusieurs réglages dans une seule sauvegarde. */
+export function updateSettings(patch: Partial<Settings>): Promise<Settings> {
+  return queueSettings(async () => {
+    const next = normalizeSettings({ ...(await getSettings()), ...patch });
+    await settingsItem.setValue(next);
+    return next;
+  });
 }

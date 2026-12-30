@@ -24,6 +24,7 @@ import {
   watchPassSucceeded,
 } from '@/lib/doublons/market-watch';
 import { appendActivity } from '@/lib/doublons/activity';
+import { installAutoBackup, syncConfigBackup } from '@/lib/doublons/backup';
 import { sellPricesItem } from '@/lib/doublons/market';
 import { getSellSettings } from '@/lib/doublons/settings';
 import { catalogItem } from '@/lib/stats/store';
@@ -210,7 +211,11 @@ export default defineContentScript({
       await orderQueue.apply();
       await marketWatch.apply();
     };
-    void applySettings();
+    // Restaure d'abord une éventuelle configuration sauvegardée (mise à jour), puis applique.
+    installAutoBackup();
+    void syncConfigBackup()
+      .catch(() => undefined)
+      .finally(() => applySettings());
     settingsItem.watch(() => void applySettings());
 
     // Demandes des pages d'extension : liste des boosters, et relais de lectures API.

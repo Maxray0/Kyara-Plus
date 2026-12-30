@@ -96,6 +96,7 @@ import {
   backupSummary,
   clearCaches,
   exportBackup,
+  exportConfig,
   parseBackup,
   restoreBackup,
   type Backup,
@@ -172,7 +173,7 @@ import {
 } from '../auto-open/history';
 import { updateLabel } from '../update-check';
 import { budgetSettingsItem, normalizeBudget, type BudgetSettings } from '../automation/budget';
-import { setSetting } from '../settings';
+import { DEFAULT_AUTO_OPEN_PACK_ID, setSetting, updateSettings } from '../settings';
 import { normalizeCircuit, resetCircuit } from '../circuit-breaker';
 import { writeLogItem, writeLogLine, type WriteLogEntry } from '../write-log';
 import { addAccount, removeAccount } from '../stats/board';
@@ -6435,6 +6436,88 @@ const AUTOMATION_STATE: Record<string, string> = {
  * écrivent les mêmes stockages, donc le service de fond et la page Doublons les voient
  * aussitôt. Aucun réglage n'écrit sur Kyara.
  */
+/** Sauvegarde manuelle de la configuration ; la copie automatique vit dans le stockage synchronisé. */
+function configBackupSection(): HTMLElement {
+  const status = h('p', { class: 'kui-note kui-config-backup-status', role: 'status' }, '');
+  const file = h('input', {
+    type: 'file',
+    accept: 'application/json,.json',
+    class: 'kui-file-input',
+  }) as HTMLInputElement;
+  file.hidden = true;
+  let pending: Backup | null = null;
+  const restore = guardedButton('Restaurer la configuration', 'Confirmer', async () => {
+    if (!pending) {
+      status.textContent = 'Choisis d’abord un fichier de sauvegarde valide.';
+      return;
+    }
+    const keys = await restoreBackup(pending);
+    status.textContent = `Configuration restaurée (${fmt(keys.length)} clé(s)) : rouvre la vue pour la relire.`;
+    pending = null;
+    restore.disabled = true;
+  });
+  restore.disabled = true;
+  const importButton = h(
+    'button',
+    { type: 'button', class: 'kui-action' },
+    'Choisir une sauvegarde',
+  );
+  importButton.addEventListener('click', () => file.click());
+  file.addEventListener('change', () => {
+    const chosen = file.files?.[0];
+    if (!chosen) return;
+    void chosen
+      .text()
+      .then((text) => {
+        const parsed = parseBackup(text);
+        if (!parsed.ok) {
+          pending = null;
+          restore.disabled = true;
+          status.textContent = parsed.error;
+          return;
+        }
+        pending = parsed.backup;
+        restore.disabled = false;
+        status.textContent = `Fichier lu · ${backupSummary(parsed.backup)} : confirme la restauration.`;
+      })
+      .catch(() => {
+        status.textContent = 'Fichier illisible.';
+      });
+  });
+  const saveButton = h(
+    'button',
+    { type: 'button', class: 'kui-action' },
+    'Sauvegarder la configuration',
+  );
+  saveButton.addEventListener('click', () => {
+    void exportConfig()
+      .then((backup) => {
+        const url = URL.createObjectURL(
+          new Blob([backupJson(backup)], { type: 'application/json' }),
+        );
+        h('a', { href: url, download: 'kyara-configuration.json' }).click();
+        URL.revokeObjectURL(url);
+        status.textContent = `Sauvegarde prête · ${backupSummary(backup)}.`;
+      })
+      .catch(() => {
+        status.textContent = 'Sauvegarde impossible dans ce contexte.';
+      });
+  });
+  return h(
+    'div',
+    {},
+    h('h3', { class: 'kui-section-title' }, 'Sauvegarde de la configuration'),
+    h(
+      'p',
+      { class: 'kui-note' },
+      'Les réglages sont recopiés automatiquement dans le stockage synchronisé du navigateur et restaurés après une mise à jour. Un export JSON permet aussi de les conserver à part.',
+    ),
+    h('div', { class: 'kui-buy-actions' }, saveButton, importButton, restore),
+    status,
+    file,
+  );
+}
+
 function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLElement {
   const notice = h('p', { class: 'kui-note kui-settings-state', role: 'status' });
   const save = (label: string, task: () => Promise<void>): void => {
@@ -6448,6 +6531,12 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
       });
   };
 
+  const packInputs = new Map<string, HTMLInputElement>();
+  const defaultPackId =
+    data.packs.find((pack) => pack.id === DEFAULT_AUTO_OPEN_PACK_ID)?.id ??
+    data.packs.find((pack) => /sh[oō]nen\s*mix/i.test(pack.name))?.id ??
+    DEFAULT_AUTO_OPEN_PACK_ID;
+
   const toggle = (
     key: 'autoOpen' | 'antiAfk' | 'autoSell' | 'orderQueueAuto' | 'autoOpenAllowChakra',
     label: string,
@@ -6458,6 +6547,17 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
     input.addEventListener('change', () => {
       const value = input.checked;
       data.settings[key] = value;
+      // Shōnen Mix reste coché par défaut quand on active l'ouverture sans aucun booster choisi.
+      if (key === 'autoOpen' && value && data.settings.autoOpenPackIds.length === 0) {
+        const ids = [defaultPackId];
+        data.settings.autoOpenPackIds = ids;
+        const packInput = packInputs.get(defaultPackId);
+        if (packInput) packInput.checked = true;
+        save('Enregistrement…', () =>
+          updateSettings({ autoOpen: true, autoOpenPackIds: ids }).then(() => undefined),
+        );
+        return;
+      }
       save('Enregistrement…', () => setSetting(key, value).then(() => undefined));
     });
     return h(
@@ -6481,6 +6581,7 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
     for (const pack of data.packs) {
       const input = h('input', { type: 'checkbox' }) as HTMLInputElement;
       input.checked = data.settings.autoOpenPackIds.includes(pack.id);
+      packInputs.set(pack.id, input);
       input.addEventListener('change', () => {
         const ids = new Set(data.settings.autoOpenPackIds);
         if (input.checked) ids.add(pack.id);
@@ -6653,6 +6754,7 @@ function settingsContent(data: PanelSettingsData, context: ViewContext): HTMLEle
           : 'En attente du premier passage (onglet kyara.games ouvert).',
     ),
     logBox(data.autoSell.log),
+    configBackupSection(),
     h(
       'p',
       { class: 'kui-note' },

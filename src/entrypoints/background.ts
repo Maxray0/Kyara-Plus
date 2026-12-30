@@ -1,9 +1,17 @@
 import { markSessionExpired, saveSession, sessionItem } from '@/lib/auth';
+import { installAutoBackup, syncConfigBackup } from '@/lib/doublons/backup';
 import { extensionPagePath, isMessage } from '@/lib/messages';
 
 const KYARA_ORIGIN = 'https://kyara.games';
 
 export default defineBackground(() => {
+  // Configuration : miroir automatique dans le stockage synchronisé et restauration
+  // après une mise à jour ou un redémarrage du navigateur.
+  installAutoBackup();
+  void syncConfigBackup().catch(() => undefined);
+  browser.runtime.onInstalled?.addListener(() => void syncConfigBackup().catch(() => undefined));
+  browser.runtime.onStartup?.addListener(() => void syncConfigBackup().catch(() => undefined));
+
   browser.runtime.onMessage.addListener((message: unknown, sender) => {
     // Seuls nos content scripts, injectés sur kyara.games, peuvent nous écrire.
     if (sender.id !== browser.runtime.id || !sender.tab?.url?.startsWith(KYARA_ORIGIN + '/')) {

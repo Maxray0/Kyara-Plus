@@ -75,12 +75,12 @@ export const DEFAULT_SELL_SETTINGS: Readonly<SellSettings> = {
   minSales: 3,
   fallback: true,
   durationHours: 12,
-  maxSlots: 5,
+  maxSlots: 10,
   order: 'priceDesc',
   intervalMin: 10,
   autoFromHour: 0,
   autoToHour: 0,
-  autoMaxPerPass: 5,
+  autoMaxPerPass: 10,
   // Les légendaires et mythiques restent en collection : trop rares pour partir seuls.
   autoRarities: ['C', 'U', 'R', 'E'],
   exclude: '',
@@ -134,7 +134,19 @@ export function normalizeSellSettings(raw: unknown): SellSettings {
 
 export const sellSettingsItem = storage.defineItem<SellSettings>('local:sellSettings', {
   fallback: { ...DEFAULT_SELL_SETTINGS },
-  version: 1,
+  version: 2,
+  migrations: {
+    // Les profils restés sur les anciens défauts (5 et 5) passent aux nouveaux (10 et 10).
+    2: (value) => {
+      if (!value || typeof value !== 'object') return value;
+      const previous = value as Partial<SellSettings>;
+      return {
+        ...previous,
+        maxSlots: previous.maxSlots === 5 ? 10 : previous.maxSlots,
+        autoMaxPerPass: previous.autoMaxPerPass === 5 ? 10 : previous.autoMaxPerPass,
+      };
+    },
+  },
 });
 
 export async function getSellSettings(): Promise<SellSettings> {
